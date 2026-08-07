@@ -68,12 +68,13 @@ The core structure engine. It operates at blazing speeds because it takes the us
 
 ## 🔌 Supported LLM Providers
 
-All 4 providers are implemented as **independent, native API integrations** — no wrappers, no compatibility layers. Each provider file is fully self-contained for easy maintenance.
+All 5 providers are implemented as **independent, native API integrations** — no wrappers, no compatibility layers. Each provider file is fully self-contained for easy maintenance.
 
 | Provider | File | API Format | Default Model | Auth Method |
 |---|---|---|---|---|
 | **OpenAI** | `provider_openai.py` | `/v1/chat/completions` | `gpt-4o` | `Bearer` Token |
 | **Ollama** | `provider_ollama.py` | Ollama `/api/chat` | `llama3.1` | None (local) |
+| **llama.cpp** | `provider_llamacpp.py` | `/v1/chat/completions` | `qwen3.5-35b-a3b` | None (local) |
 | **Gemini** | `provider_gemini.py` | Google `generateContent` | `gemini-2.5-flash` | URL `?key=` param |
 | **Claude** | `provider_claude.py` | Anthropic Messages API | `claude-sonnet-4-20250514` | `x-api-key` Header |
 

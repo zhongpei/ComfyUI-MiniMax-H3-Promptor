@@ -10,6 +10,10 @@
       "api_base": "http://localhost:11434",
       "default_model": "llama3.1"
     },
+    "llamacpp": {
+      "api_base": "http://127.0.0.1:8001/v1",
+      "default_model": "qwen3.5-35b-a3b"
+    },
     "gemini": {
       "api_base": "https://generativelanguage.googleapis.com/v1beta",
       "api_key": "",

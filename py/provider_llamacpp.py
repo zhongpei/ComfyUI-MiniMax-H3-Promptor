@@ -1,0 +1,222 @@
+"""
+ComfyUI-Minimax-H3-Promptor
+This custom node for ComfyUI provides automation suite for generating MiniMax H3 prompts.
+
+This integration script follows GPL-3.0 License.
+When using or modifying this code, please respect both the original model licenses
+and this integration's license terms.
+
+Source: https://github.com/1038lab/ComfyUI-MiniMax-H3-Promptor
+"""
+
+import re
+
+import requests
+import time
+
+from .provider_openai import OpenAIProvider, REQUEST_TIMEOUT, MAX_RETRIES, RETRY_DELAY
+from .provider_base import LLMResponse
+from .utils import log_debug, log_error, log_warning
+
+
+# Qwen-style hidden chain-of-thought block emitted inside "content" when
+# reasoning_format is "none" (llama.cpp inlines the thinking text).
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
+
+
+class LlamaCppProvider(OpenAIProvider):
+    """
+    llama.cpp server provider (OpenAI-compatible /v1/chat/completions).
+
+    Same wire format as OpenAI, with two llama.cpp specifics:
+    - No API key required.
+    - Thinking models (e.g. Qwen3.5) must receive an explicit
+      "reasoning_format": "none" or they burn the whole token budget
+      on hidden reasoning and return an empty "content". With it, the
+      thinking text is inlined into content as a <think> block and is
+      stripped before returning.
+    """
+
+    def __init__(self, api_base: str = "http://127.0.0.1:8001/v1", **kwargs):
+        # llama.cpp server doesn't use API keys
+        super().__init__(api_base=api_base, api_key="", **kwargs)
+
+    def chat(
+        self,
+        system_prompt: str,
+        user_message: str,
+        base64_images: list[str] | None = None,
+        temperature: float = 0.7,
+        max_tokens: int = 4096,
+        model: str | None = None,
+    ) -> LLMResponse:
+        """Send a chat completion request to a llama.cpp server."""
+        model_name = self.get_model(model)
+        url = f"{self.api_base}/chat/completions"
+
+        if base64_images:
+            user_content = [{"type": "text", "text": user_message}]
+            for img_b64 in base64_images:
+                user_content.append({
+                    "type": "image_url",
+                    "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}
+                })
+        else:
+            user_content = user_message
+
+        payload = {
+            "model": model_name,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_content},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+            # Disable hidden chain-of-thought: thinking models otherwise emit
+            # reasoning_content only and return an empty content field.
+            "reasoning_format": "none",
+        }
+
+        log_debug(f"llama.cpp request → {url} | model={model_name} | temp={temperature}")
+
+        for attempt in range(MAX_RETRIES + 1):
+            try:
+                response = requests.post(
+                    url,
+                    json=payload,
+                    timeout=REQUEST_TIMEOUT,
+                )
+
+                if response.status_code >= 500:
+                    if attempt < MAX_RETRIES:
+                        log_warning(
+                            f"llama.cpp server error {response.status_code}, "
+                            f"retrying in {RETRY_DELAY}s..."
+                        )
+                        time.sleep(RETRY_DELAY)
+                        continue
+                    return LLMResponse(
+                        error=f"llama.cpp server error (HTTP {response.status_code}).",
+                        model=model_name,
+                    )
+
+                if not response.ok:
+                    return LLMResponse(
+                        error=f"llama.cpp HTTP {response.status_code}: {response.text[:200]}",
+                        model=model_name,
+                    )
+
+                # Parse successful response
+                data = response.json()
+                choices = data.get("choices", [])
+                if not choices:
+                    return LLMResponse(
+                        error="No choices in llama.cpp response.",
+                        model=model_name,
+                    )
+
+                message = choices[0].get("message", {})
+                content = message.get("content", "")
+                finish_reason = choices[0].get("finish_reason")
+                usage = data.get("usage", {})
+
+                # Strip the inlined <think> block so it never reaches the prompt.
+                stripped = 0
+                if content:
+                    stripped_len = len(content)
+                    content = _THINK_BLOCK.sub("", content).strip()
+                    stripped = stripped_len - len(content)
+
+                if stripped > 1000:
+                    log_warning(
+                        f"Model spent {stripped} chars on hidden thinking. "
+                        f"Restart llama-server with --reasoning-budget 0 for faster output."
+                    )
+
+                if not content:
+                    if finish_reason == "length":
+                        return LLMResponse(
+                            error=(
+                                f"Response cut off after {max_tokens} tokens "
+                                f"(max_tokens too small for this prompt)."
+                            ),
+                            model=model_name,
+                            usage=usage,
+                        )
+                    return LLMResponse(
+                        error="Empty response from llama.cpp server.",
+                        model=model_name,
+                        usage=usage,
+                    )
+
+                log_debug(
+                    f"llama.cpp response ← {len(content)} chars | "
+                    f"tokens: {usage.get('total_tokens', '?')}"
+                )
+
+                return LLMResponse(
+                    content=content,
+                    model=data.get("model", model_name),
+                    usage=usage,
+                )
+
+            except requests.exceptions.Timeout:
+                if attempt < MAX_RETRIES:
+                    log_warning(f"llama.cpp timed out, retrying in {RETRY_DELAY}s...")
+                    time.sleep(RETRY_DELAY)
+                    continue
+                return LLMResponse(
+                    error=f"llama.cpp request timed out after {REQUEST_TIMEOUT}s. "
+                          f"The model may still be loading.",
+                    model=model_name,
+                )
+
+            except requests.exceptions.ConnectionError:
+                return LLMResponse(
+                    error=f"Cannot connect to llama.cpp server at {self.api_base}. "
+                          f"Is it running? Start it with: llama-server -m model.gguf --port 8001",
+                    model=model_name,
+                )
+
+            except Exception as e:
+                return LLMResponse(
+                    error=f"Unexpected llama.cpp error: {str(e)}",
+                    model=model_name,
+                )
+
+        return LLMResponse(error="Max retries exceeded.", model=model_name)
+
+    def is_available(self) -> bool:
+        """Check if the llama.cpp server is running and reachable."""
+        try:
+            # llama.cpp server exposes a lightweight /health endpoint
+            health_base = (
+                self.api_base[:-3]
+                if self.api_base.endswith("/v1")
+                else self.api_base
+            )
+            response = requests.get(
+                f"{health_base}/health",
+                timeout=5,
+            )
+            if response.ok:
+                return True
+            if response.status_code == 503:
+                log_error(
+                    f"llama.cpp server at {self.api_base} is still loading "
+                    f"the model, please wait."
+                )
+            else:
+                log_error(
+                    f"llama.cpp server unhealthy at {self.api_base}: "
+                    f"{response.status_code} {response.text[:100]}"
+                )
+            return False
+        except requests.exceptions.ConnectionError:
+            log_error(
+                f"Cannot connect to llama.cpp server at {self.api_base}. "
+                f"Is it running? Start it with: llama-server -m model.gguf --port 8001"
+            )
+            return False
+        except Exception:
+            return False
