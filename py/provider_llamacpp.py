@@ -30,16 +30,25 @@ class LlamaCppProvider(OpenAIProvider):
 
     Same wire format as OpenAI, with two llama.cpp specifics:
     - No API key required.
-    - Thinking models (e.g. Qwen3.5) are forced to zero hidden reasoning per
-      request ("reasoning_budget_tokens": 0) so max_tokens is a pure output
-      budget. Any thinking the server still emits (reasoning_content field or
-      an inlined <think> block) is separated into LLMResponse.reasoning and
+    - Thinking models (e.g. Qwen3.5) keep their hidden reasoning, but it runs
+      on a separate token allowance (reasoning_budget) added on top of the
+      node's max_tokens, so thinking never consumes the output budget.
+      Whatever thinking the server emits (reasoning_content field or an
+      inlined <think> block) is separated into LLMResponse.reasoning and
       never counts as output.
     """
 
-    def __init__(self, api_base: str = "http://127.0.0.1:8001/v1", **kwargs):
+    def __init__(
+        self,
+        api_base: str = "http://127.0.0.1:8001/v1",
+        reasoning_budget: int = 2048,
+        **kwargs,
+    ):
         # llama.cpp server doesn't use API keys
         super().__init__(api_base=api_base, api_key="", **kwargs)
+        # Token allowance for hidden chain-of-thought, separate from the
+        # max_tokens output budget the node sends.
+        self.reasoning_budget = reasoning_budget
 
     def chat(
         self,
@@ -71,15 +80,14 @@ class LlamaCppProvider(OpenAIProvider):
                 {"role": "user", "content": user_content},
             ],
             "temperature": temperature,
-            # Passed through untouched: the output token budget. Thinking is
-            # disabled separately, so nothing else can consume it.
-            "max_tokens": max_tokens,
-            # Force zero hidden chain-of-thought per request. Newer llama.cpp
-            # builds honor reasoning_budget_tokens (0 = immediate end); older
-            # builds ignore it (harmless). Without this, thinking models burn
-            # the whole max_tokens budget and return an empty content field.
+            # Output budget: the node's max_tokens is reserved for content
+            # only; thinking gets its own separate allowance on top.
+            "max_tokens": max_tokens + self.reasoning_budget,
+            # Thinking stays enabled but is capped at its own budget.
+            # Newer llama.cpp builds honor reasoning_budget_tokens
+            # (N = max thinking tokens); older builds ignore it (harmless).
             "reasoning_format": "none",
-            "reasoning_budget_tokens": 0,
+            "reasoning_budget_tokens": self.reasoning_budget,
         }
 
         log_debug(f"llama.cpp request → {url} | model={model_name} | temp={temperature}")
@@ -140,18 +148,19 @@ class LlamaCppProvider(OpenAIProvider):
 
                 if reasoning:
                     log_warning(
-                        f"Server produced {len(reasoning)} chars of thinking. "
-                        f"Restart llama-server with --reasoning off "
-                        f"(or --reasoning-budget 0) so it never counts against max_tokens."
+                        f"Server produced {len(reasoning)} chars of thinking "
+                        f"(budget: {self.reasoning_budget} tokens). Older llama.cpp "
+                        f"builds ignore per-request budgets; restart llama-server "
+                        f"with --reasoning-budget {self.reasoning_budget} to cap it."
                     )
 
                 if not content:
                     if finish_reason == "length":
                         return LLMResponse(
                             error=(
-                                f"Response cut off after {max_tokens} tokens "
-                                f"(thinking consumed the budget). Restart llama-server "
-                                f"with --reasoning off or --reasoning-budget 0."
+                                f"Response cut off after {max_tokens + self.reasoning_budget} "
+                                f"tokens (thinking exceeded its budget). Restart llama-server "
+                                f"with --reasoning-budget {self.reasoning_budget} to cap thinking."
                             ),
                             model=model_name,
                             usage=usage,
@@ -160,7 +169,7 @@ class LlamaCppProvider(OpenAIProvider):
                     return LLMResponse(
                         error=(
                             "Empty response from llama.cpp server. Restart llama-server "
-                            "with --reasoning off or --reasoning-budget 0."
+                            f"with --reasoning-budget {self.reasoning_budget} to cap thinking."
                         ),
                         model=model_name,
                         usage=usage,

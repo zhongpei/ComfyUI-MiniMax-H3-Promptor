@@ -83,7 +83,11 @@ def _create_provider(provider_name: str, config_manager, api_key_override: str =
     if provider_name == "ollama":
         return OllamaProvider(api_base=api_base, model=model)
     elif provider_name == "llamacpp":
-        return LlamaCppProvider(api_base=api_base, model=model)
+        return LlamaCppProvider(
+            api_base=api_base,
+            model=model,
+            reasoning_budget=provider_config.get("reasoning_budget", 2048),
+        )
     elif provider_name == "gemini":
         return GeminiProvider(api_base=api_base, api_key=api_key, model=model)
     elif provider_name == "claude":

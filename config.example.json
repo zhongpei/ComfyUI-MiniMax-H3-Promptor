@@ -12,7 +12,8 @@
     },
     "llamacpp": {
       "api_base": "http://127.0.0.1:8001/v1",
-      "default_model": "qwen3.5-35b-a3b"
+      "default_model": "qwen3.5-35b-a3b",
+      "reasoning_budget": 2048
     },
     "gemini": {
       "api_base": "https://generativelanguage.googleapis.com/v1beta",

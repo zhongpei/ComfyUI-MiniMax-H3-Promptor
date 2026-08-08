@@ -80,7 +80,7 @@ All 5 providers are implemented as **independent, native API integrations** — 
 
 > All providers support multimodal (image) inputs for the Vision Analyzer node.
 
-> For llama.cpp thinking models (e.g. Qwen3.5), start the server with `--reasoning off` (or `--reasoning-budget 0`) so hidden chain-of-thought never consumes the `max_tokens` output budget.
+> For llama.cpp thinking models (e.g. Qwen3.5), hidden reasoning runs on its own token allowance — config `reasoning_budget` (default 2048) — added on top of the node's `max_tokens`, so thinking never consumes the output budget. Older llama.cpp builds ignore per-request budgets; restart the server with `--reasoning-budget 2048` to cap thinking there.
 
 ---
 

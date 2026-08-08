@@ -33,6 +33,9 @@ DEFAULT_CONFIG = {
         "llamacpp": {
             "api_base": "http://127.0.0.1:8001/v1",
             "default_model": "qwen3.5-35b-a3b",
+            # Separate token budget for hidden reasoning; never touches the
+            # max_tokens output budget sent by the node.
+            "reasoning_budget": 2048,
         },
         "gemini": {
             "api_base": "https://generativelanguage.googleapis.com/v1beta",
