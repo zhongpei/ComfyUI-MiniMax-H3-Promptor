@@ -80,6 +80,8 @@ All 5 providers are implemented as **independent, native API integrations** — 
 
 > All providers support multimodal (image) inputs for the Vision Analyzer node.
 
+> For llama.cpp thinking models (e.g. Qwen3.5), start the server with `--reasoning off` (or `--reasoning-budget 0`) so hidden chain-of-thought never consumes the `max_tokens` output budget.
+
 ---
 
 ## 🚀 Installation & Setup

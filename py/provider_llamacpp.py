@@ -30,11 +30,11 @@ class LlamaCppProvider(OpenAIProvider):
 
     Same wire format as OpenAI, with two llama.cpp specifics:
     - No API key required.
-    - Thinking models (e.g. Qwen3.5) must receive an explicit
-      "reasoning_format": "none" or they burn the whole token budget
-      on hidden reasoning and return an empty "content". With it, the
-      thinking text is inlined into content as a <think> block and is
-      stripped before returning.
+    - Thinking models (e.g. Qwen3.5) are forced to zero hidden reasoning per
+      request ("reasoning_budget_tokens": 0) so max_tokens is a pure output
+      budget. Any thinking the server still emits (reasoning_content field or
+      an inlined <think> block) is separated into LLMResponse.reasoning and
+      never counts as output.
     """
 
     def __init__(self, api_base: str = "http://127.0.0.1:8001/v1", **kwargs):
@@ -71,10 +71,15 @@ class LlamaCppProvider(OpenAIProvider):
                 {"role": "user", "content": user_content},
             ],
             "temperature": temperature,
+            # Passed through untouched: the output token budget. Thinking is
+            # disabled separately, so nothing else can consume it.
             "max_tokens": max_tokens,
-            # Disable hidden chain-of-thought: thinking models otherwise emit
-            # reasoning_content only and return an empty content field.
+            # Force zero hidden chain-of-thought per request. Newer llama.cpp
+            # builds honor reasoning_budget_tokens (0 = immediate end); older
+            # builds ignore it (harmless). Without this, thinking models burn
+            # the whole max_tokens budget and return an empty content field.
             "reasoning_format": "none",
+            "reasoning_budget_tokens": 0,
         }
 
         log_debug(f"llama.cpp request → {url} | model={model_name} | temp={temperature}")
@@ -120,17 +125,24 @@ class LlamaCppProvider(OpenAIProvider):
                 finish_reason = choices[0].get("finish_reason")
                 usage = data.get("usage", {})
 
-                # Strip the inlined <think> block so it never reaches the prompt.
-                stripped = 0
+                # Keep thinking strictly separate from the output. Whatever the
+                # server produces (reasoning_content field or an inlined <think>
+                # block) goes into LLMResponse.reasoning, never into content.
+                reasoning_parts = []
+                if message.get("reasoning_content"):
+                    reasoning_parts.append(message["reasoning_content"])
                 if content:
-                    stripped_len = len(content)
-                    content = _THINK_BLOCK.sub("", content).strip()
-                    stripped = stripped_len - len(content)
+                    match = _THINK_BLOCK.search(content)
+                    if match:
+                        reasoning_parts.append(match.group(0))
+                        content = _THINK_BLOCK.sub("", content).strip()
+                reasoning = "\n".join(reasoning_parts).strip()
 
-                if stripped > 1000:
+                if reasoning:
                     log_warning(
-                        f"Model spent {stripped} chars on hidden thinking. "
-                        f"Restart llama-server with --reasoning-budget 0 for faster output."
+                        f"Server produced {len(reasoning)} chars of thinking. "
+                        f"Restart llama-server with --reasoning off "
+                        f"(or --reasoning-budget 0) so it never counts against max_tokens."
                     )
 
                 if not content:
@@ -138,24 +150,32 @@ class LlamaCppProvider(OpenAIProvider):
                         return LLMResponse(
                             error=(
                                 f"Response cut off after {max_tokens} tokens "
-                                f"(max_tokens too small for this prompt)."
+                                f"(thinking consumed the budget). Restart llama-server "
+                                f"with --reasoning off or --reasoning-budget 0."
                             ),
                             model=model_name,
                             usage=usage,
+                            reasoning=reasoning,
                         )
                     return LLMResponse(
-                        error="Empty response from llama.cpp server.",
+                        error=(
+                            "Empty response from llama.cpp server. Restart llama-server "
+                            "with --reasoning off or --reasoning-budget 0."
+                        ),
                         model=model_name,
                         usage=usage,
+                        reasoning=reasoning,
                     )
 
                 log_debug(
                     f"llama.cpp response ← {len(content)} chars | "
+                    f"reasoning={len(reasoning)} chars | "
                     f"tokens: {usage.get('total_tokens', '?')}"
                 )
 
                 return LLMResponse(
                     content=content,
+                    reasoning=reasoning,
                     model=data.get("model", model_name),
                     usage=usage,
                 )

@@ -20,6 +20,10 @@ class LLMResponse:
     content: str = ""
     """The generated text content."""
 
+    reasoning: str = ""
+    """Hidden chain-of-thought text, kept separate from content."""
+
+
     model: str = ""
     """The model that generated the response."""
 
