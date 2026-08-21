@@ -136,8 +136,12 @@ class LlamaCppProvider(OpenAIProvider):
                         )
                         time.sleep(RETRY_DELAY)
                         continue
+                    detail = response.text[:500].strip()
                     return LLMResponse(
-                        error=f"llama.cpp server error (HTTP {response.status_code}).",
+                        error=(
+                            f"llama.cpp server error (HTTP {response.status_code})"
+                            + (f": {detail}" if detail else ".")
+                        ),
                         model=model_name,
                     )
 

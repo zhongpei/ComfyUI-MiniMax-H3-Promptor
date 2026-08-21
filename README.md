@@ -6,7 +6,32 @@ This project provides a robust, decoupled architecture separating **multimodal v
 
 ![ComfyUI MiniMax H3-Promptor](example_workflows/MiniMax-H3-Promptor.jpg)
 
-## V1.3.0 (2026/08/18) 
+## V1.4.0 (2026/08/21)
+
+### Multi-Scene Production Pipeline
+
+V1.4 adds two nodes while preserving the legacy `H3_Promptor` workflow:
+
+*   **`H3_Reference_Board`** accepts up to nine standard ComfyUI `IMAGE` inputs. Each image can be classified as `character`, `location`, `prop`, `style`, or `other`, named, scoped to selected segments, and passed through unchanged. Its `reference_manifest` maps every connected image to an official `<Picture N>` tag.
+*   **`H3_MultiScene_Promptor`** creates a story core and common production bible once, then generates a render-ready Prompt for every timed segment. It exposes both a `scene_prompts` list and scalar `selected_scene_prompt`/`selected_scene_reference_images` outputs for direct ComfyUI wiring.
+*   **Screenplay-aware structure** separates characters, locations, props, visual/audio style, continuity rules, and per-segment action/camera/sound. Continuous mode carries the previous segment's outgoing state into the next segment.
+*   **Exact timeline validation** treats seconds as authoritative. Every segment must be 4-15 seconds and the segment sum must match `total_duration`; longer stories are represented as chained segments.
+*   **Local llama.cpp remains supported**. Reference images are sent through the existing multimodal llama.cpp adapter, while the final segment Prompt preserves the three T2VA fields used by the supplied Studio workflow.
+
+Typical wiring:
+
+```text
+Load Image × N → H3_Reference_Board → H3_MultiScene_Promptor
+Theme / script ──────────────────────→ H3_MultiScene_Promptor
+H3_MultiScene_Promptor.selected_scene_prompt → H3 video Prompt input
+H3_MultiScene_Promptor.selected_scene_reference_images → downstream IMAGE reference input
+```
+
+Use `segment_durations` such as `6,8,5` and one `segment_briefs` line per segment. The complete `scene_plan` output is a JSON string with `shots`, `prompt`, `duration_seconds`, reference tags, and continuity state for external Chain workflows.
+
+👉 **[Read the full v1.4.0 Release Notes and Test Commands here (updates.md)](updates.md#v140-20260821)**
+
+## V1.3.0 (2026/08/18)
 
 ### (Hollywood AI Director & Full-Reference Architecture)
 

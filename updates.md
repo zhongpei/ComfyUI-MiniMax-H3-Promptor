@@ -1,5 +1,33 @@
 # ComfyUI-Minimax-H3-Promptor Update Log
 
+## V1.4.0 (2026/08/21)
+
+### Multi-Scene Production Pipeline
+
+- Added `H3_Reference_Board` with nine fixed optional `IMAGE` slots and per-image category, name, scope, and note metadata.
+- Added a standard JSON `reference_manifest` seam that preserves stable `<Picture N>` mappings while passing image tensors through as an `OUTPUT_IS_LIST` stream.
+- Added `H3_MultiScene_Promptor`, which generates a story core, common production bible, categorized character/location/prop/style outputs, render-ready segment prompts, and a Chain-compatible `scene_plan`.
+- Added strict 4-15 second segment validation, exact total-duration reconciliation, timeline start/end values, active-segment scalar outputs, and continuous outgoing-state propagation.
+- Added category-aware reference analysis through the existing local llama.cpp multimodal Provider. The T2VA output keeps `integrated_multimodal_description`, `overall_soundscape`, and `non_diegetic_music` as separate fields.
+- Kept `H3_Promptor`, `H3_Vision_Analyzer`, and `H3_Vision_Analyzer_V2` node IDs unchanged for old workflows.
+
+### Verification
+
+Run the deterministic test suite with:
+
+```bash
+python -m unittest discover -s tests -p 'test_*.py' -v
+python -m compileall -q py __init__.py
+```
+
+The real llama.cpp end-to-end test is opt-in because it sends multimodal requests to a running model server:
+
+```bash
+H3_RUN_LLAMACPP_E2E=1 \
+H3_LLAMA_CPP_BASE=http://192.168.2.60:8001/v1 \
+python -m unittest tests.e2e.test_multiscene_llamacpp -v
+```
+
 ## V1.3.0 (2026/08/18)
 
 ### (Hollywood AI Director & Full-Reference Architecture)

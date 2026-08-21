@@ -7,6 +7,8 @@ const COLOR_THEMES = {
 
 const NODE_COLORS = {
     "H3_Promptor": "H3promptor",
+    "H3_Reference_Board": "H3promptor",
+    "H3_MultiScene_Promptor": "H3promptor",
     "H3_Vision_Analyzer": "H3promptor",
     "H3_Vision_Analyzer_V2": "H3promptor",
     "H3_Model_Loader": "H3Sampler",
