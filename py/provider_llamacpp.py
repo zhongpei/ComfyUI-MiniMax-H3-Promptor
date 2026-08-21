@@ -21,7 +21,7 @@ from .utils import log_debug, log_error, log_warning
 
 # Qwen-style hidden chain-of-thought block emitted inside "content" when
 # reasoning_format is "none" (llama.cpp inlines the thinking text).
-_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL)
+_THINK_BLOCK = re.compile(r"<think>.*?</think>", re.DOTALL | re.IGNORECASE)
 
 
 class LlamaCppProvider(OpenAIProvider):
@@ -45,16 +45,23 @@ class LlamaCppProvider(OpenAIProvider):
         **kwargs,
     ):
         # llama.cpp server doesn't use API keys
-        super().__init__(api_base=api_base, api_key="", **kwargs)
+        super().__init__(
+            api_base=api_base or "http://127.0.0.1:8001/v1",
+            api_key="",
+            **kwargs,
+        )
         # Token allowance for hidden chain-of-thought, separate from the
         # max_tokens output budget the node sends.
-        self.reasoning_budget = reasoning_budget
+        try:
+            self.reasoning_budget = max(0, int(reasoning_budget))
+        except (TypeError, ValueError):
+            self.reasoning_budget = 2048
 
     def chat(
         self,
         system_prompt: str,
         user_message: str,
-        base64_images: list[str] | None = None,
+        base64_images: list[str | dict] | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
         model: str | None = None,
@@ -64,12 +71,29 @@ class LlamaCppProvider(OpenAIProvider):
         url = f"{self.api_base}/chat/completions"
 
         if base64_images:
-            user_content = [{"type": "text", "text": user_message}]
-            for img_b64 in base64_images:
-                user_content.append({
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}
-                })
+            if isinstance(base64_images[0], dict):
+                # v1.3 VisionOrchestrator sends an interleaved sequence so
+                # each image stays associated with its positional instruction.
+                user_content = []
+                for item in base64_images:
+                    if "text" in item:
+                        user_content.append({"type": "text", "text": item["text"]})
+                    elif "image" in item:
+                        user_content.append({
+                            "type": "image_url",
+                            "image_url": {
+                                "url": f"data:image/jpeg;base64,{item['image']}"
+                            },
+                        })
+            else:
+                # Legacy flat mode remains supported for the classic Vision
+                # Analyzer and existing workflows.
+                user_content = [{"type": "text", "text": user_message}]
+                for img_b64 in base64_images:
+                    user_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}
+                    })
         else:
             user_content = user_message
 
@@ -96,6 +120,10 @@ class LlamaCppProvider(OpenAIProvider):
             try:
                 response = requests.post(
                     url,
+                    headers={
+                        "Content-Type": "application/json",
+                        "Connection": "close",
+                    },
                     json=payload,
                     timeout=REQUEST_TIMEOUT,
                 )
@@ -129,7 +157,7 @@ class LlamaCppProvider(OpenAIProvider):
                     )
 
                 message = choices[0].get("message", {})
-                content = message.get("content", "")
+                content = message.get("content", "") or ""
                 finish_reason = choices[0].get("finish_reason")
                 usage = data.get("usage", {})
 
@@ -137,8 +165,9 @@ class LlamaCppProvider(OpenAIProvider):
                 # server produces (reasoning_content field or an inlined <think>
                 # block) goes into LLMResponse.reasoning, never into content.
                 reasoning_parts = []
-                if message.get("reasoning_content"):
-                    reasoning_parts.append(message["reasoning_content"])
+                for reasoning_key in ("reasoning_content", "reasoning", "thinking"):
+                    if message.get(reasoning_key):
+                        reasoning_parts.append(str(message[reasoning_key]))
                 if content:
                     match = _THINK_BLOCK.search(content)
                     if match:

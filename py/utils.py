@@ -44,20 +44,12 @@ def log_warning(msg: str):
 # ---------------------------------------------------------------------------
 
 def tensor_to_base64(tensor, max_frames: int = 4) -> list[str]:
-    """
-    Convert a ComfyUI IMAGE tensor to a list of base64-encoded PNG strings.
 
-    ComfyUI IMAGE tensors have shape [Batch, Height, Width, Channels]
-    with float32 values in [0, 1]. For videos, Batch > 1.
-
-    Args:
-        tensor: PyTorch tensor of shape [B, H, W, C] or [H, W, C].
-        max_frames: Max frames to extract (e.g., from a video).
-
-    Returns:
-        List of Base64-encoded PNG strings.
-    """
     from PIL import Image
+
+    # Handle Comfy API v3 VideoFromFile object wrappers
+    if hasattr(tensor, "get_components"):
+        tensor = tensor.get_components().images
 
     img_array = tensor.cpu().numpy()
     if img_array.ndim == 3:
@@ -92,42 +84,43 @@ def tensor_to_base64(tensor, max_frames: int = 4) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def sanitize_llm_output(text: str) -> str:
-    """
-    Remove common LLM output artifacts from generated prompts.
-
-    Strips:
-    - Markdown code fences (```text ... ```)
-    - JSON wrappers
-    - Leading/trailing whitespace
-    - Common LLM preambles like "Here is the prompt:"
-    """
     if not text:
         return ""
 
     result = text.strip()
 
-    # Remove markdown code fences
-    # Match ```text ... ``` or ```json ... ``` or ``` ... ```
-    fence_pattern = re.compile(
-        r"^```(?:text|json|plaintext|plain)?\s*\n(.*?)```\s*$",
-        re.DOTALL,
-    )
-    match = fence_pattern.match(result)
-    if match:
-        result = match.group(1).strip()
+    # 1. Remove complete <think>...</think> blocks from reasoning models
+    result = re.sub(r"<think>.*?</think>", "", result, flags=re.DOTALL | re.IGNORECASE).strip()
+    
+    # 1b. Remove unclosed <think>... if output was cut off or unfinished
+    if "<think>" in result.lower() and "</think>" not in result.lower():
+        result = re.sub(r"<think>.*", "", result, flags=re.DOTALL | re.IGNORECASE).strip()
 
-    # Remove JSON wrapper if the entire output is {"prompt": "..."}
-    json_pattern = re.compile(
-        r'^\s*\{\s*"(?:prompt|output|result|text)"\s*:\s*"(.*?)"\s*\}\s*$',
-        re.DOTALL,
+    # 2. Remove "Thinking Process:" or "Thought:" reasoning blocks at the start up to [Shot 1] or section headers
+    section_marker = re.search(
+        r"(?:^|\n)(\[Shot 1\]|subject_definitions:|integrated_multimodal_description:|detailed_description:|For the target video|How the reference)",
+        result,
+        re.IGNORECASE
     )
-    match = json_pattern.match(result)
-    if match:
-        result = match.group(1).strip()
-        # Unescape JSON string escapes
-        result = result.replace("\\n", "\n").replace('\\"', '"')
+    if section_marker and section_marker.start() > 0:
+        preamble = result[:section_marker.start()]
+        if any(term in preamble.lower() for term in ["thinking", "thought", "analyze", "drafting", "step 1", "step 2", "constraints", "1.", "2.", "*"]):
+            result = result[section_marker.start():].strip()
 
-    # Remove common LLM preambles
+    # 3. Remove markdown code fences
+    fence_match = re.search(r"^```(?:text|json|plaintext|plain|markdown)?\s*\n(.*?)\n```\s*$", result, re.DOTALL)
+    if fence_match:
+        result = fence_match.group(1).strip()
+    else:
+        result = re.sub(r"^```[\w]*\s*\n", "", result)
+        result = re.sub(r"\n```\s*$", "", result)
+
+    # 4. Remove JSON wrapper if output is {"prompt": "..."}
+    json_match = re.match(r'^\s*\{\s*"(?:prompt|output|result|text)"\s*:\s*"(.*?)"\s*\}\s*$', result, re.DOTALL)
+    if json_match:
+        result = json_match.group(1).strip().replace("\\n", "\n").replace('\\"', '"')
+
+    # 5. Remove common LLM preambles
     preambles = [
         r"^Here(?:'s| is) (?:the|your) (?:generated |rewritten |final )?(?:H3 )?prompt:?\s*\n",
         r"^(?:Sure|Okay|Of course)[!,.]?\s*(?:Here(?:'s| is).*?:)?\s*\n",
@@ -137,3 +130,65 @@ def sanitize_llm_output(text: str) -> str:
         result = re.sub(preamble, "", result, flags=re.IGNORECASE)
 
     return result.strip()
+
+
+# ---------------------------------------------------------------------------
+# LLM Provider Factory
+# ---------------------------------------------------------------------------
+
+def _create_provider(
+    provider_name: str,
+    config_manager,
+    api_key_override: str = "",
+    model_override: str | None = None,
+):
+    """Create an LLM provider instance from config.
+
+    ``llamacpp`` deliberately remains distinct from generic OpenAI-compatible
+    endpoints because it owns the separate thinking-token budget and the
+    llama.cpp response parser.
+    """
+    provider_config = config_manager.get_provider_config(provider_name)
+    if not provider_config:
+        raise ValueError(f"Provider '{provider_name}' not configured.")
+
+    api_base = provider_config.get("api_base", "")
+    api_key = api_key_override or provider_config.get("api_key", "")
+    model = (
+        model_override
+        or provider_config.get("model", "")
+        or provider_config.get("default_model", "")
+    )
+    provider_name_label = str(provider_config.get("name", provider_name)).lower()
+    provider_type = str(provider_config.get("type", "openai")).lower()
+
+    if provider_name_label in {"llamacpp", "llama.cpp", "llama-cpp"} or provider_type in {
+        "llamacpp",
+        "llama.cpp",
+        "llama-cpp",
+    }:
+        # Import lazily to avoid a provider_openai -> utils import cycle.
+        from .provider_llamacpp import LlamaCppProvider
+
+        return LlamaCppProvider(
+            api_base=api_base,
+            model=model,
+            reasoning_budget=int(provider_config.get("reasoning_budget", 2048)),
+        )
+
+    if provider_type == "ollama":
+        from .provider_ollama import OllamaProvider
+
+        return OllamaProvider(api_base=api_base, model=model)
+    elif provider_type == "gemini":
+        from .provider_gemini import GeminiProvider
+
+        return GeminiProvider(api_base=api_base, api_key=api_key, model=model)
+    elif provider_type == "anthropic" or provider_type == "claude":
+        from .provider_claude import ClaudeProvider
+
+        return ClaudeProvider(api_base=api_base, api_key=api_key, model=model)
+    else:
+        from .provider_openai import OpenAIProvider
+
+        return OpenAIProvider(api_base=api_base, api_key=api_key, model=model)

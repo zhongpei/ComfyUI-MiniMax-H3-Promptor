@@ -6,46 +6,83 @@ This project provides a robust, decoupled architecture separating **multimodal v
 
 ![ComfyUI MiniMax H3-Promptor](example_workflows/MiniMax-H3-Promptor.jpg)
 
+## V1.3.0 (2026/08/18) 
+
+### (Hollywood AI Director & Full-Reference Architecture)
+
+*   **🎬 Two-Stage Hollywood AI Director & Screenwriter Engine**: Transforms prompt generation into an authentic film production workflow (Stage 1: Director Blueprint & Global Vibe -> Stage 2: Cinematic Storyboard & Dialogue), generating evenly paced 4-beat timelines covering up to 15.0s.
+*   **🗣️ Official MiniMax Dialogue & Voice Acting Syntax**: Native support for `<Subject N> (SN) [emotion] says: <d>[Language] "..."</d>` for vivid character voices and live acting.
+*   **👑 Custom Prompt as Supreme Mandate**: User creative wishes are prioritized as the highest directive, orchestrating all uploaded cast, vehicles, and props to execute your vision.
+*   **🖼️ All-New Vision Analyzer V2 Drop-Zone Panel**: Native HTML/JS drag-and-drop panel right on the node surface; original images pass through zero-deformation `OUTPUT_IS_LIST` list expansion.
+*   **⚙️ Pipeline Polish & Fine-Tuning**: Alphabetical provider sorting with smart default pinning, customizable `Max Batch Images` sub-batching, chunk positional fallback, and regex word-boundary entity recognition.
+
+👉 **[Read the full v1.3.0 Release Notes and Detailed Features here (updates.md)](updates.md#v130-20260818)**
+
+
+## 🎉 What's New in V1.2.0 (Settings Hub & Core Architecture Overhaul)
+
+*   **Global Native Settings Panel**: Manage all LLM providers (including API Keys and Hot-Reload toggles) seamlessly via the native ComfyUI Gear Icon settings.
+*   **L2VA Mode & I2VA Frame Anchoring**: Added strict zero-second first-frame anchoring, and the new reverse L2VA mode to conclude exactly on a target pose.
+*   **Full-Reference Script Automation**: Programmatically injects exact schema structural tags (`summary:`, `retention_analysis`) and expands LLM word budgets without hallucination in complex multimodal setups.
+*   **Audio-First Token Syncing**: Introduces dedicated `<Audio N>` tracking tags and `(Sx)` conversational ID parsing to align lip movements properly to sound inputs.
+<img width="50%" alt="minimax-h3-setting" src="https://github.com/user-attachments/assets/81eda3f3-084c-4ac9-9e99-446afa1009dc" />
+
+👉 **[Read the full v1.2.0 Release Notes and Bug Fixes here (updates.md)](updates.md#v120-20260813)**
+
+---
+
+## 🎉 Previous Updates: V1.1.0 (Refined Architecture)
+
+*   **Zero-Hallucination Inline Tagging**: The Prompt LLM now natively embeds `<Picture X>` references directly inside the narrative action lines, guaranteeing 100% compliance with official MiniMax tag-binding requirements.
+*   **Sequential Multi-Modal Processing**: Upgraded the Vision Analyzer to process inputs sequentially. This eliminates Multi-Modal LLM context bleeding and guarantees proxy API limits are never exceeded.
+*   **Flawless 6-Part Official Syntax Compliance**: Our structural generation has been de-patched. The Promptor now strictly assembles the mandatory 6-part string array (`subject_definitions`, `summary`, `retention`, etc.) in the exact sequence HuggingFace mandates.
+*   **Audio Pipeline Fix**: Completely restored routing logic for Native Audio paths (Audio-to-Video and Image-to-Audio).
+*   **Custom Node Theming**: Added native UI coloring support for ComfyUI (`appearance.js`).
+
 ---
 
 ## 🌟 The V1.0.0 Decoupled Architecture
 
 The pipeline consists of two nodes working in tandem to handle extreme complexity without duplicating LLM vision costs:
 
-### 1. `H3_Vision_Analyzer` 👁️
+### 1. `H3_Vision_Analyzer_V2` 👁️
 A highly configurable multimodal analysis engine. This node acts as your virtual Director of Photography, analyzing input imagery and video based on explicit presets.
-*   **4 Image Slots + 1 Video Slot**: Analyze up to 4 images and a batch of video keyframes simultaneously.
-*   **JSON-Backed Presets**: Every media slot features a dynamic dropdown populated by an auto-generated `vision_prompts.json` file. You can instruct the VLM to analyze *only* the character, *only* the lighting, or the *entire composition*. 
-*   **Add Your Own Options**: You can add unlimited new analysis strategies by simply editing the `vision_prompts.json` file in the node directory. The dropdowns update on restart!
+*   **Infinite Dynamic Scaling**: Upgraded to ComfyAPI v3 `io.Autogrow`. You are no longer limited to 4 images. Connect as many Images and Videos as you want seamlessly.
+*   **Targeted Custom Overrides**: Use the `custom_prompt_override` box to type rules like `<Picture 2>: Focus entirely on the background`. It will surgically override the global mode for that exact frame!
+*   **Invisible Heavy VRAM Management**: Automatically detects when you are using local models like `Ollama` and safely unloads them behind the scenes to preserve VRAM for the actual H3 video generation.
 *   **Multilingual Output**: Choose between English and Chinese for the analysis output language.
-*   **Outputs**: Produces a structured text-based `vision_context` that is sent to the Promptor node, completely uncoupling image arrays from the final text pipeline.
+*   **Outputs**: Produces a structured JSON-backed `vision_context` that is sent to the Promptor node, completely uncoupling image arrays from the final text pipeline. The old fixed-port `H3_Vision_Analyzer` node remains available for existing workflows.
 
 #### Vision Analyzer Inputs
 | Parameter | Type | Description |
 |-----------|------|-------------|
-| `image_ref_1..4` | IMAGE | Image tensors to analyze. |
-| `mode_1..4` | COMBO | Selects the specific analysis logic from `vision_prompts.json` for each image. |
-| `video_ref` | IMAGE | Video batch tensor. Up to 4 keyframes are extracted and analyzed. |
-| `mode_video` | COMBO | Video-specific analysis logic. |
+| `ref_images` | IMAGE | Connect one or multiple images; dynamically grows infinitely (`image_X`). |
+| `ref_videos` | IMAGE | Connect video tensor sequences; dynamically grows (`video_X`). |
+| `global_image_mode` | COMBO | Selects the global fallback analysis logic from `vision_prompts.json` for all images. |
+| `global_video_mode` | COMBO | Selects the global fallback analysis logic from `vision_prompts.json` for all videos. |
+| `custom_prompt_override`| STRING | A multi-line box to surgically override specific media logic. E.g: `<Picture 2>: focus on the lighting`. |
 | `output_language` | COMBO | Language for the analysis output (`English` or `Chinese`). |
-| `provider` | COMBO | `openai`, `ollama`, `gemini`, or `claude`. |
-| `api_key` | STRING | API Key override (leaves `config.json` untouched). |
-| `model_name` | STRING | VLM Model override (e.g. `gpt-4o`, `gemini-2.5-flash`). |
+| `provider` | COMBO | Synchronizes with Settings. Pick `openai`, `anthropic`, `gemini`, `ollama` etc. |
 | `temperature` | FLOAT | Sampling temperature. Default `0.2` for precise factual analysis. |
 | `max_tokens` | INT | Maximum response tokens (256-8192). |
 
 ### 2. `H3_Promptor` 📝
 The core structure engine. It operates at blazing speeds because it takes the user's description and the Vision Analyzer's text report to format the final H3 Prompt—meaning **it does not need to repeatedly analyze heavy images.**
-*   **Intelligent Cross-Node `Auto` Detection**: Even though this node no longer connects to images directly, the `H3_Vision_Analyzer` invisibly stamps a hidden `[MEDIA_SIGNATURE]` encoded with your exact inputs. The `H3_Promptor` silently parses this signature and automatically selects the correct generation mode:
+### The "Auto" Multimodal Routing System
+The `H3_Promptor` uses a highly intelligent backend algorithm to instantly detect your intended generation mode without manual configuration. When left on **Auto**, the system evaluates the number of images, videos, and audio streams present in the `vision_context` and routes the formatting logic automatically:
 
-| Vision Inputs | Auto-Detected Mode |
-|---|---|
-| No media connected | **T2V** — Text-to-Video |
-| 1 image | **I2V** — Image-to-Video |
-| 2 images | **FL2VA** — First & Last Frame |
-| 3-4 images | **Ref2VA** — Omni Reference |
-| Video only | **V2V** — Video-to-Video |
-| Any images + Video | **Ref2VA** — Omni Reference |
+| Connected Media | Triggered Mode | Description |
+|---|---|---|
+| None | **T2V** | Pure Text-to-Video. No physical media anchors are generated. |
+| 1 Image | **I2V** | First-Frame conditioning. The provided image acts as the 0.00-second start state. |
+| 1 Image + Audio | **I2VA** | Image-to-Video with Audio reference. Perfect for lip-syncing a portrait. |
+| 1 Image (Manual) | **L2VA** | Last-Frame Anchor. Select `L2VA` manually in the dropdown to reverse-engineer a video that ends exactly on your image. |
+| 2 Images | **FL2VA** | First & Last Frame. Calculates the exact duration boundary to smoothly transition from state A to state B. |
+| 3+ Images / Any + Video | **Ref2VA** | Omni-Reference. Uses dynamic high-budget word allowances to construct complex multi-angle or object retention scenes. |
+| 1 Video | **V2V** | Video-to-Video editing. Inherits motion properties completely. |
+| Audio only | **A2V** | Audio-to-Video. Directs characters to speak or dance exclusively based on the target audio file. |
+
+*(If you wish to force a mode, such as **L2VA** which requires 1 image but acts as the ending frame, simply select it from the dropdown to override the Auto system).*
 
 *   **Language Selection**: Output the final cinematic prompt strictly in **Chinese (简体中文)** or **English**, seamlessly bridging international setups.
 *   **Duration Syncing**: Define how long your video is (4-15s), and the LLM will rigorously pace the structural shot-list to match that exact timeframe at 24FPS.
@@ -56,31 +93,65 @@ The core structure engine. It operates at blazing speeds because it takes the us
 | `task_type` | COMBO | The generation mode (`Auto`, T2V, I2V, FL2VA, etc.). Auto is recommended. |
 | `description` | STRING | Your main creative description of the video scene. |
 | `duration` | INT | Desired video length (4-15 seconds). |
-| `vision_context` | STRING | Connect the output of `H3_Vision_Analyzer` here. Leave unconnected for pure T2V. |
+| `vision_context` | STRING | Connect the output of `H3_Vision_Analyzer_V2` here. Leave unconnected for pure T2V. |
 | `output_language` | COMBO | Output the resulting prompt in `English` or `Chinese`. |
-| `provider` | COMBO | `openai`, `ollama`, `gemini`, or `claude`. |
-| `api_key` | STRING | API Key override. |
-| `model_name` | STRING | Model override (e.g. `gpt-4o`, `claude-sonnet-4-20250514`). |
+| `provider` | COMBO | Synchronizes with Settings. Pick `openai`, `anthropic`, `gemini`, `ollama` etc. |
 | `temperature` | FLOAT | Sampling temperature. Default `0.7` for creative writing. |
 | `max_tokens` | INT | Maximum response tokens (256-8192). |
 
 ---
 
-## 🔌 Supported LLM Providers
+## 🔌 Supported LLM Providers & Local Model Setup
 
-All 5 providers are implemented as **independent, native API integrations** — no wrappers, no compatibility layers. Each provider file is fully self-contained for easy maintenance.
+Both cloud and local offline providers are supported natively. **Ollama** and **LM Studio** are enabled by default for zero-friction local workflows!
 
-| Provider | File | API Format | Default Model | Auth Method |
+| Provider | Type | Default Endpoint | Default Model | Notes / Auth |
 |---|---|---|---|---|
-| **OpenAI** | `provider_openai.py` | `/v1/chat/completions` | `gpt-4o` | `Bearer` Token |
-| **Ollama** | `provider_ollama.py` | Ollama `/api/chat` | `llama3.1` | None (local) |
-| **llama.cpp** | `provider_llamacpp.py` | `/v1/chat/completions` | `qwen3.5-35b-a3b` | None (local) |
-| **Gemini** | `provider_gemini.py` | Google `generateContent` | `gemini-2.5-flash` | URL `?key=` param |
-| **Claude** | `provider_claude.py` | Anthropic Messages API | `claude-sonnet-4-20250514` | `x-api-key` Header |
+| **LM Studio** | Local (`openai`) | `http://localhost:1234/v1` | Loaded Model | Enabled by default; no API key required |
+| **Ollama** | Local (`ollama`) | `http://localhost:11434` | `llama3.2` / `llama3.2-vision` | Enabled by default; auto-unloads VRAM |
+| **OpenAI** | Cloud (`openai`) | `https://api.openai.com/v1` | `gpt-5` / `gpt-4o` | Requires OpenAI API Key |
+| **Gemini** | Cloud (`gemini`) | Google AI Studio | `gemini-2.5-flash` | Requires Google AI API Key |
+| **Anthropic** | Cloud (`claude`) | Anthropic API | `claude-3-5-sonnet-latest` | Requires Anthropic API Key |
+| **llama.cpp** | Local (`llamacpp`) | `http://127.0.0.1:8001/v1` | Configured GGUF model | Supports multimodal images and separate thinking budget |
 
-> All providers support multimodal (image) inputs for the Vision Analyzer node.
+### 💻 Running Completely Offline / Locally (Ollama, LM Studio & llama.cpp)
 
-> For llama.cpp thinking models (e.g. Qwen3.5), hidden reasoning runs on its own token allowance — config `reasoning_budget` (default 2048) — added on top of the node's `max_tokens`, so thinking never consumes the output budget. Older llama.cpp builds ignore per-request budgets; restart the server with `--reasoning-budget 2048` to cap thinking there.
+1. **LM Studio**:
+   - Start LM Studio and load any Vision or Text LLM (e.g. Qwen2.5, MiniCPM-V, Llama-3.2).
+   - Start the local server in LM Studio (default port `1234`), then choose `lmstudio` from the `provider` dropdown in ComfyUI.
+
+2. **Ollama**:
+   - Run `ollama serve` and pull your model (e.g., `ollama run llama3.2-vision` or `ollama run llama3.2`).
+   - Select `ollama` from the `provider` dropdown. (Automatic VRAM clearing is handled internally to save GPU memory).
+
+3. **llama.cpp (`llama-server`)**:
+   - Start `llama-server` with 8k+ context and GPU offload:
+     ```bash
+     ./llama-server -m your_model.gguf -c 8192 -ngl 99 -fa --host 0.0.0.0 --port 8080
+     ```
+
+4. **LAN / Multi-Machine & Remote Setup**:
+   - If running the LLM server on another PC in your local network, ensure the server is started with `--host 0.0.0.0`.
+   - In ComfyUI Settings Hub -> **MiniMax H3**, set the API Base URL to your LAN IP (e.g. `http://192.168.1.100:8080/v1`).
+
+> [!TIP]
+> **Local Inference Optimization:**
+> - **Context Size**: H3 Promptor uses a multi-stage prompt engine. Always launch `llama-server` with `-c 8192` (or higher) and `-ngl 99` to avoid context overflow errors and ensure fast GPU inference.
+> - **Faster Generation**: On the `H3_Promptor` node, lower `max_tokens` from `4096` to `1024` or `2048` for significantly faster response times with local models.
+
+### llama.cpp image and thinking support
+
+The local `llama.cpp` provider uses the OpenAI-compatible `/v1/chat/completions` endpoint. Vision-capable GGUF models can receive uploaded reference images from the Vision Analyzer. Set `reasoning_budget` in the provider configuration to reserve tokens for hidden thinking; this budget is kept separate from the final prompt output budget.
+
+
+---
+
+## 🌟 Workflow Recipes & Tutorials
+
+Want to learn how to do **Lip-Syncing, Character Interaction, Video Style Transfer**, or **High-End Product Commercials**?
+
+👉 **[Click here to view the Master Workflow Tutorials](tutorials.md)**
+👉 **[点击这里查看 8 大经典实战工作流教程 (中文版)](tutorials_zh.md)**
 
 ---
 
@@ -96,18 +167,8 @@ All 5 providers are implemented as **independent, native API integrations** — 
    ```bash
    pip install -r requirements.txt
    ```
-3. **Configuration (`config.json`)**:
-   On first load, the node will auto-create a `config.json` inside its folder. Open it and fill in your API keys:
-   ```json
-   {
-     "providers": {
-       "openai":  { "api_key": "sk-..." },
-       "gemini":  { "api_key": "AIza..." },
-       "claude":  { "api_key": "sk-ant-..." }
-     }
-   }
-   ```
-   > You can also override API keys directly on each node's UI without editing config.json.
+3. **Configuration (Native)**:
+   Once ComfyUI launches, click the **Gear Icon** (Settings) and navigate to **MiniMax H3**. From there, you can Add Custom Providers, enter API Base URLs, and set Default Models through the graphical interface natively!
 
 ---
 

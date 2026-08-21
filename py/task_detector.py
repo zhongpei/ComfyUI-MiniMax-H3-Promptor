@@ -11,7 +11,7 @@ Source: https://github.com/1038lab/ComfyUI-Minimax-H3-Promptor
 
 
 # Valid H3 task types
-TASK_TYPES = ["T2V", "I2V", "I2VA", "V2V", "V2VA", "A2V", "FL2VA", "Ref2VA"]
+TASK_TYPES = ["T2V", "I2V", "I2VA", "V2V", "V2VA", "A2V", "FL2VA", "Ref2VA", "L2VA"]
 
 # Full descriptions for UI
 TASK_DESCRIPTIONS = {
@@ -22,7 +22,8 @@ TASK_DESCRIPTIONS = {
     "V2VA": "Video-to-Video-Audio (V2VA)",
     "A2V": "Audio-to-Video (A2V)",
     "FL2VA": "First-and-Last-Frame-to-Video (FL2VA)",
-    "Ref2VA": "Reference-to-Video-Audio (Ref2VA)"
+    "Ref2VA": "Reference-to-Video-Audio (Ref2VA)",
+    "L2VA": "Last-Frame-to-Video-Audio (L2VA)"
 }
 
 # User-facing options (includes Auto)
@@ -36,6 +37,7 @@ class TaskDetector:
     def detect(
         image_count: int = 0,
         has_video: bool = False,
+        has_audio: bool = False,
         user_override: str = "Auto",
     ) -> str:
         """
@@ -44,6 +46,7 @@ class TaskDetector:
         Args:
             image_count: Number of images provided (0-4).
             has_video: Whether a video reference is provided.
+            has_audio: Whether an audio reference is provided.
             user_override: Explicit user selection from the dropdown.
         """
         # Respect explicit user choice
@@ -56,17 +59,23 @@ class TaskDetector:
             if user_override in TASK_TYPES:
                 return user_override
 
-        # Auto-detection logic
+        # Auto-detection logic (Audio variants take precedence if has_audio is True)
         if has_video and image_count > 0:
-            return "Ref2VA"   # Images + Video = Omni multi-modal reference
-        elif has_video:
-            return "V2V"      # Video only
+            return "Ref2VA"   # Images + Video (+ Audio optionally) = Omni
         elif image_count >= 3:
-            return "Ref2VA"   # 3-4 images = Omni reference (too many for first/last)
+            return "Ref2VA"   # 3-4 images = Omni reference
+        elif has_video and has_audio:
+            return "V2VA"
+        elif has_video:
+            return "V2V"
         elif image_count == 2:
             return "FL2VA"    # Exactly 2 images = First & Last frame
+        elif image_count == 1 and has_audio:
+            return "I2VA"
         elif image_count == 1:
-            return "I2V"      # Single image
+            return "I2V"
+        elif has_audio:
+            return "A2V"
         else:
             return "T2V"      # Text only (no media)
 
@@ -82,5 +91,6 @@ class TaskDetector:
             "A2V": "Audio-to-Video (audio reference)",
             "FL2VA": "First/Last Frame (two boundary images)",
             "Ref2VA": "Omni Reference (multi-modal references)",
+            "L2VA": "Last Frame Anchor (end frame constraints)",
         }
         return descriptions.get(task_type, f"Unknown ({task_type})")

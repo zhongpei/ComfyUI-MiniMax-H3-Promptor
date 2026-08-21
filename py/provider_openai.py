@@ -31,7 +31,7 @@ class OpenAIProvider(LLMProvider):
         self,
         system_prompt: str,
         user_message: str,
-        base64_images: list[str] | None = None,
+        base64_images: list[str | dict] | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
         model: str | None = None,
@@ -42,17 +42,31 @@ class OpenAIProvider(LLMProvider):
 
         headers = {
             "Content-Type": "application/json",
+            "Connection": "close",
         }
         if self.api_key:
             headers["Authorization"] = f"Bearer {self.api_key}"
 
-        if base64_images:
-            user_content = [{"type": "text", "text": user_message}]
-            for img_b64 in base64_images:
-                user_content.append({
-                    "type": "image_url",
-                    "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}
-                })
+        if base64_images and len(base64_images) > 0:
+            if isinstance(base64_images[0], dict):
+                # Interleaved mode
+                user_content = []
+                for item in base64_images:
+                    if "text" in item:
+                        user_content.append({"type": "text", "text": item["text"]})
+                    elif "image" in item:
+                        user_content.append({
+                            "type": "image_url",
+                            "image_url": {"url": f"data:image/jpeg;base64,{item['image']}"}
+                        })
+            else:
+                # Flat legacy mode
+                user_content = [{"type": "text", "text": user_message}]
+                for img_b64 in base64_images:
+                    user_content.append({
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{img_b64}"}
+                    })
         else:
             user_content = user_message
 
@@ -76,6 +90,12 @@ class OpenAIProvider(LLMProvider):
                     json=payload,
                     timeout=REQUEST_TIMEOUT,
                 )
+
+                err_text = response.text
+                hint = ""
+                err_lower = err_text.lower()
+                if any(k in err_lower for k in ["context", "exceed", "slot", "out of memory", "kv cache", "failed to decode"]):
+                    hint = " (Hint: Local LLM context window exceeded or slot unavailable. Try launching llama-server with higher context like '-c 8192 -ngl 99')."
 
                 # Handle HTTP errors
                 if response.status_code == 401 or response.status_code == 403:
@@ -102,13 +122,13 @@ class OpenAIProvider(LLMProvider):
                         time.sleep(RETRY_DELAY)
                         continue
                     return LLMResponse(
-                        error=f"Server error (HTTP {response.status_code}) after retries.",
+                        error=f"Server error (HTTP {response.status_code}) after retries: {err_text[:200]}{hint}",
                         model=model_name,
                     )
 
                 if not response.ok:
                     return LLMResponse(
-                        error=f"HTTP {response.status_code}: {response.text[:200]}",
+                        error=f"HTTP {response.status_code}: {err_text[:200]}{hint}",
                         model=model_name,
                     )
 
