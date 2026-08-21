@@ -1,272 +1,306 @@
 """
-ComfyUI-Minimax-H3-Promptor
-This custom node for ComfyUI provides automation suite for generating MiniMax H3 prompts.
+ComfyUI-Minimax-H3-Promptor V1.3.0
+Vision Analyzer Node (V2)
 
-This integration script follows GPL-3.0 License.
-When using or modifying this code, please respect both the original model licenses
-and this integration's license terms.
-
-Source: https://github.com/1038lab/ComfyUI-Minimax-H3-Promptor
+Handles UI media uploads directly (no image/video input ports), outputs parsed vision context,
+and passes raw media files to reference output ports.
 """
-
-import json
 import os
+import json
 from pathlib import Path
+from PIL import Image
+import torch
+import numpy as np
+
+import folder_paths
+import comfy.model_management as model_management
+from comfy_api.latest import io
 
 from .config_manager import get_config_manager
-from .provider_openai import OpenAIProvider
-from .provider_ollama import OllamaProvider
-from .provider_llamacpp import LlamaCppProvider
-from .provider_gemini import GeminiProvider
-from .provider_claude import ClaudeProvider
-from .utils import log_info, log_error, tensor_to_base64
+from .utils import log_info, log_error, _create_provider
 
+# Load vision prompts json
+curr_dir = os.path.dirname(os.path.realpath(__file__))
+root_dir = os.path.dirname(curr_dir)
+with open(os.path.join(root_dir, 'vision_prompts.json'), 'r', encoding='utf-8') as f:
+    PRESETS = json.load(f)
 
-PRESETS_FILE = Path(__file__).parent.parent / "vision_prompts.json"
-
-DEFAULT_PRESETS = {
-    "image_prompts": {
-        "Subject / Identity": "Focus exclusively on describing the main subject's appearance, facial features, and clothing.",
-        "Comprehensive": "Analyze the entire image in extreme detail (subjects, environment, lighting, composition, mood).",
-        "Action / Emotion": "Analyze only the physical actions, body language, posture, and facial expressions of the subject.",
-        "Face & Expression Focus": "Analyze the facial features, gaze, and micro-expressions intimately.",
-        "Prop & Object Interaction": "Focus purely on what objects the subject is holding or interacting with, and how they interact.",
-        "Lighting & Camera": "Describe only the camera angle/framing (e.g., close-up, wide shot) and the ambient lighting setup.",
-        "Cinematic Composition": "Analyze framing techniques, depth of field, foreground/background separation, and lens characteristics (wide, telephoto, macro).",
-        "Style & Aesthetics": "Focus solely on the artistic style, color palette, texture, and overall mood.",
-        "Color Palette & Texture": "Focus exclusively on the dominating colors, contrast ratios, and visual textures present."
-    },
-    "video_prompts": {
-        "Motion Focus": "Focus strictly on the choreography, speed, and physical movement executed by the subject.",
-        "Comprehensive": "Analyze the sequential pacing, camera movement, and subject motion across all provided keyframes.",
-        "Camera Tracking": "Focus entirely on tracking how the virtual camera moves (panning, zooming, dollying, tracking).",
-        "Temporal Flow": "Analyze the overall pacing, transitions, and scene progression across the extracted frames.",
-        "Physics & Momentum": "Analyze the realistic physics, gravity, weight, and momentum of the moving subjects/objects.",
-        "Background Dynamics": "Focus exclusively on what is moving in the environment or background, ignoring the main subject."
-    }
-}
-
-def load_vision_presets():
-    """Load vision presets from JSON or create default if missing."""
-    if not PRESETS_FILE.exists():
-        try:
-            with open(PRESETS_FILE, "w", encoding="utf-8") as f:
-                json.dump(DEFAULT_PRESETS, f, indent=4, ensure_ascii=False)
-            return DEFAULT_PRESETS
-        except Exception:
-            return DEFAULT_PRESETS
-    
-    try:
-        with open(PRESETS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as e:
-        log_error(f"Failed to load vision_prompts.json: {e}")
-        return DEFAULT_PRESETS
-
-PRESETS = load_vision_presets()
-IMAGE_MODES = list(PRESETS.get("image_prompts", DEFAULT_PRESETS["image_prompts"]).keys())
-VIDEO_MODES = list(PRESETS.get("video_prompts", DEFAULT_PRESETS["video_prompts"]).keys())
-
-
-PROVIDERS = ["openai", "ollama", "llamacpp", "gemini", "claude"]
-
-
-def _create_provider(provider_name: str, config_manager, api_key_override: str = ""):
-    provider_config = config_manager.get_provider_config(provider_name)
-    if not provider_config:
-        raise ValueError(f"Provider '{provider_name}' not configured.")
-
-    api_base = provider_config.get("api_base", "")
-    api_key = api_key_override or provider_config.get("api_key", "")
-    model = provider_config.get("default_model", "")
-
-    if provider_name == "ollama":
-        return OllamaProvider(api_base=api_base, model=model)
-    elif provider_name == "llamacpp":
-        return LlamaCppProvider(
-            api_base=api_base,
-            model=model,
-            reasoning_budget=provider_config.get("reasoning_budget", 2048),
-        )
-    elif provider_name == "gemini":
-        return GeminiProvider(api_base=api_base, api_key=api_key, model=model)
-    elif provider_name == "claude":
-        return ClaudeProvider(api_base=api_base, api_key=api_key, model=model)
+IMAGE_MODES = list(PRESETS.get('image_prompts', {}).keys())
+VIDEO_MODES = list(PRESETS.get('video_prompts', {}).keys())
+def get_file_path(filename: str, type: str = "input", subfolder: str = "") -> str:
+    """Resolve file path using comfyui's folder paths logic."""
+    if type == "input":
+        base_dir = folder_paths.get_input_directory()
+    elif type == "output":
+         base_dir = folder_paths.get_output_directory()
+    elif type == "temp":
+         base_dir = folder_paths.get_temp_directory()
     else:
-        return OpenAIProvider(api_base=api_base, api_key=api_key, model=model)
-
-
-class H3_Vision_Analyzer:
-    """
-    MiniMax H3 Vision Analyzer
+        # Default fallback
+        base_dir = folder_paths.get_input_directory()
     
-    Extracts text descriptions and analysis from input references
-    using targeted user prompts via JSON preset dropdowns.
+    if subfolder:
+        return os.path.join(base_dir, subfolder, filename)
+    return os.path.join(base_dir, filename)
+
+def video_path_to_tensor(video_path: str, max_frames: int = 4) -> torch.Tensor:
+    import cv2
+    cap = cv2.VideoCapture(video_path)
+    frames = []
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    if total_frames > max_frames:
+        indices = np.linspace(0, total_frames - 1, max_frames, dtype=int)
+    else:
+        indices = np.arange(total_frames)
+        
+    for idx in indices:
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ret, frame = cap.read()
+        if ret:
+            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+            frames.append(frame)
+    cap.release()
+    
+    if len(frames) == 0:
+        raise ValueError(f"Failed to read any frames from video: {video_path}")
+        
+    frames_np = np.stack(frames).astype(np.float32) / 255.0
+    return torch.from_numpy(frames_np)
+
+class H3_Vision_Analyzer(io.ComfyNode):
     """
-
-    def __init__(self):
-        pass
-
+    Minimax H3 Vision Analyzer
+    Provides explicit configuration and exact original-ratio Media outputs.
+    """
+    OUTPUT_IS_LIST = (False, True)
+    
     @classmethod
-    def INPUT_TYPES(s):
-        return {
-            "required": {},
-            "optional": {
-                "image_ref_1": ("IMAGE", {}),
-                "mode_1": (IMAGE_MODES, {"default": IMAGE_MODES[0]}),
-
-                "image_ref_2": ("IMAGE", {}),
-                "mode_2": (IMAGE_MODES, {"default": IMAGE_MODES[0]}),
-
-                "image_ref_3": ("IMAGE", {}),
-                "mode_3": (IMAGE_MODES, {"default": IMAGE_MODES[0]}),
+    def define_schema(cls):
+        try:
+            _config = get_config_manager().load()
+            active_providers = []
+            default_uuid = _config.get("defaults", {}).get("vision_provider", "")
+            default_choice = ""
+            
+            for k, v in _config.get("providers", {}).items():
+                if v.get("enabled", True) is not False:
+                    model_name = v.get("model", "")
+                    name = f"{v.get('name', k)} ({model_name})" if model_name else v.get("name", k)
+                    active_providers.append(name)
+                    if k == default_uuid:
+                        default_choice = name
+            
+            active_providers.sort()
+            
+            if not default_choice and active_providers:
+                default_choice = active_providers[0]
                 
-                "image_ref_4": ("IMAGE", {}),
-                "mode_4": (IMAGE_MODES, {"default": IMAGE_MODES[0]}),
+            if not active_providers:
+                active_providers = ["No Provider Configured"]
+                default_choice = active_providers[0]
+                
+        except Exception:
+            active_providers = ["Error Loading Providers"]
+            default_choice = active_providers[0]
 
-                "video_ref": ("IMAGE", {"tooltip": "Video batch input."}),
-                "mode_video": (VIDEO_MODES, {"default": VIDEO_MODES[0]}),
-
-                "output_language": (["English", "Chinese"], {
-                    "default": "English",
-                    "tooltip": "Language for the analysis output."
-                }),
-                "provider": (PROVIDERS, {
-                    "default": "openai",
-                    "tooltip": "Vision LLM provider to use for analysis.",
-                }),
-                "api_key": ("STRING", {
-                    "default": "",
-                    "tooltip": "API key override.",
-                }),
-                "model_name": ("STRING", {
-                    "default": "",
-                    "tooltip": "Model override (e.g. gpt-4o, qwen-vl-max).",
-                }),
-                "temperature": ("FLOAT", {
-                    "default": 0.2, "min": 0.0, "max": 1.0, "step": 0.05
-                }),
-                "max_tokens": ("INT", {
-                    "default": 2048, "min": 256, "max": 8192, "step": 256
-                }),
-            },
-        }
-
-    RETURN_TYPES = ("STRING",)
-    RETURN_NAMES = ("vision_context",)
-    FUNCTION = "analyze_media"
-    CATEGORY = "🧪AILab/🎬 MiniMax H3-Promptor"
-
-    def analyze_media(
-        self,
-        image_ref_1=None, mode_1: str = IMAGE_MODES[0],
-        image_ref_2=None, mode_2: str = IMAGE_MODES[0],
-        image_ref_3=None, mode_3: str = IMAGE_MODES[0],
-        image_ref_4=None, mode_4: str = IMAGE_MODES[0],
-        video_ref=None, mode_video: str = VIDEO_MODES[0],
+        return io.Schema(
+            node_id="H3_Vision_Analyzer_V2",
+            display_name="MiniMax H3 Vision Analyzer", # UI Name replacing older one conceptually
+            category="🧪AILab/🎬 MiniMax H3-Promptor",
+            inputs=[
+                # Top section Configuration
+                io.Combo.Input("global_image_mode", options=IMAGE_MODES, default="Subject / Identity"),
+                io.Combo.Input("global_video_mode", options=VIDEO_MODES, default="Comprehensive"),
+                io.Combo.Input("provider", options=active_providers, default=default_choice, tooltip="Vision LLM provider to use for analysis.", optional=True),
+                io.Float.Input("temperature", default=0.2, min=0.0, max=1.0, step=0.05, optional=True),
+                io.Int.Input("max_tokens", default=2048, min=256, max=8192, step=256, optional=True),
+                io.Combo.Input("output_language", options=["English", "Chinese"], default="English", tooltip="Language for the analysis output.", optional=True),
+                
+                # Hidden state containing the JSON of what files are uploaded via frontend
+                io.String.Input("_media_state", default="", extra_dict={"hidden": True}),
+                
+                # Custom prompt override containing tags
+                io.String.Input("custom_prompt_override", multiline=True, default="", tooltip="Line-by-line override. Example: <Picture 2>: Overwrite prompt here", optional=True),
+            ],
+            outputs=[
+                io.String.Output("vision_context", display_name="vision_context"),
+                io.Image.Output("ref_images", display_name="ref_images"),
+            ],
+        )
+    
+    @classmethod
+    def execute(
+        cls,
+        global_image_mode: str,
+        global_video_mode: str,
         output_language: str = "English",
-        provider: str = "openai",
-        api_key: str = "",
-        model_name: str = "",
+        provider: str = "",
+        custom_prompt_override: str = "",
         temperature: float = 0.2,
         max_tokens: int = 2048,
-    ):
+        _media_state: str = "{}"
+    ) -> io.NodeOutput:
         try:
-            base64_images = []
-            instructions = []
-            media_tags = []
+            from .response_parser import ResponseParser
+            from .prompt_builder import PromptBuilder
+            from .vision_orchestrator import VisionOrchestrator
             
-            # Helper to fetch active prompt string
-            def get_prompt_str(mode: str, is_video=False):
-                dict_key = "video_prompts" if is_video else "image_prompts"
-                return PRESETS.get(dict_key, {}).get(mode, "Analyze visually.")
-
-            if image_ref_1 is not None:
-                media_tags.append("IMG1")
-                frames = tensor_to_base64(image_ref_1, max_frames=1)
-                base64_images.extend(frames)
-                instructions.append(f"Regarding [Image 1]: {get_prompt_str(mode_1)}")
-                
-            if image_ref_2 is not None:
-                media_tags.append("IMG2")
-                frames = tensor_to_base64(image_ref_2, max_frames=1)
-                base64_images.extend(frames)
-                instructions.append(f"Regarding [Image 2]: {get_prompt_str(mode_2)}")
-                
-            if image_ref_3 is not None:
-                media_tags.append("IMG3")
-                frames = tensor_to_base64(image_ref_3, max_frames=1)
-                base64_images.extend(frames)
-                instructions.append(f"Regarding [Image 3]: {get_prompt_str(mode_3)}")
-                
-            if image_ref_4 is not None:
-                media_tags.append("IMG4")
-                frames = tensor_to_base64(image_ref_4, max_frames=1)
-                base64_images.extend(frames)
-                instructions.append(f"Regarding [Image 4]: {get_prompt_str(mode_4)}")
-                
-            if video_ref is not None:
-                media_tags.append("VID")
-                frames = tensor_to_base64(video_ref, max_frames=4)
-                base64_images.extend(frames)
-                instructions.append(f"Regarding [Video] ({len(frames)} extracted keyframes): {get_prompt_str(mode_video, is_video=True)}")
-
-            if not base64_images:
-                return ("No visual media provided for analysis.",)
-
-            lang_instruction = ""
-            if output_language.lower() == "chinese":
-                lang_instruction = " You MUST write your entire analysis in Simplified Chinese (简体中文)."
-
-            system_prompt = (
-                "You are an expert film director and visual analyst. "
-                "Analyze the provided visual media precisely according to the user's specific instructions for each item. "
-                "Output a clean, structured report using the exact Labels the user provided (e.g. 'Image 1:', 'Protagonist:'). "
-                "Focus strictly on visual aspects as instructed."
-                f"{lang_instruction}"
-            )
+            # --- 1. Parse media state ---
+            try:
+                media_data = json.loads(_media_state if _media_state else "{}")
+            except Exception:
+                media_data = {"media": []}
             
-            user_message = "Please analyze the provided visuals based on these instructions:\n\n" + "\n".join(instructions)
-
+            media_list = media_data.get("media", [])
+            
+            parsed_images_for_vlm = []
+            parsed_videos_for_vlm = []
+            parsed_video_paths = []
+            parsed_audios_for_vlm = []
+            
+            for entry in media_list:
+                # [slot_name, {name: "path...", kind: "image"}]
+                if len(entry) >= 2:
+                    slot_name, data = entry[0], entry[1]
+                    file_name = data.get("name", "")
+                    kind = data.get("kind", "")
+                    
+                    if not file_name:
+                        continue
+                    
+                    # Split path
+                    parts = file_name.split('/')
+                    filename = parts[-1]
+                    subfolder = '/'.join(parts[:-1]) if len(parts) > 1 else ""
+                    
+                    full_path = get_file_path(filename, "input", subfolder)
+                    
+                    if not os.path.exists(full_path):
+                        log_error(f"Media file not found: {full_path}")
+                        continue
+                        
+                    if kind == "image":
+                        try:
+                            i = Image.open(full_path)
+                            from PIL import ImageOps
+                            i = ImageOps.exif_transpose(i)
+                            pil_img = i.convert("RGB")
+                            
+                            # Save untouched original tensor for VLM and outputs
+                            orig_array = np.array(pil_img).astype(np.float32) / 255.0
+                            orig_tensor = torch.from_numpy(orig_array)[None,]
+                            parsed_images_for_vlm.append(orig_tensor)
+                        except Exception as e:
+                            log_error(f"Failed to load image {full_path}: {e}")
+                            
+                    elif kind == "video":
+                        try:
+                            video_tensor = video_path_to_tensor(full_path, 4)
+                            parsed_videos_for_vlm.append(video_tensor)
+                            parsed_video_paths.append(full_path)
+                        except Exception as e:
+                            log_error(f"Failed to load video {full_path}: {e}")
+                            
+                    elif kind == "audio":
+                        parsed_audios_for_vlm.append(full_path)
+            
+            # For output port:
+            # Bypass `torch.cat()` and output raw list for native ComfyUI List Expansion (no deformation).
+            # OUTPUT_IS_LIST = (False, True) requires out_images to always be a list (empty [] when no images loaded).
+            out_images = parsed_images_for_vlm
+                
+            # --- 3. Run LLM Vision Analysis ---
             config_manager = get_config_manager()
-            llm = _create_provider(provider, config_manager, api_key)
-            model_override = model_name if model_name.strip() else None
+            provider_key = config_manager.find_provider_by_display_name(provider)
+            provider_config = config_manager.get_provider_config(provider_key)
+            llm = _create_provider(provider_key, config_manager)
+            provider_name = str(
+                provider_config.get("name", provider_key)
+            ).lower()
             
-            log_info(f"Analyzer calling {provider} with {len(base64_images)} frames...")
-            
-            response = llm.chat(
+            # Backwards compat mapping
+            batch_size = provider_config.get("batch_size")
+            if batch_size is None:
+                # If they still have boolean legacy value
+                if provider_config.get("batch_vision") is False:
+                    batch_size = 1
+                else:
+                    batch_size = 4
+
+            if provider_name == "ollama":
+                log_info("Unloading local Vision model from VRAM...")
+                model_management.unload_all_models()
+                model_management.soft_empty_cache()
+
+            prompt_builder = PromptBuilder()
+            system_prompt = prompt_builder.build_vision_system_prompt(output_language)
+            vibe_system_prompt = prompt_builder.build_vibe_system_prompt()
+            overrides = PromptBuilder.parse_overrides(custom_prompt_override)
+
+            orchestrator = VisionOrchestrator(
+                llm=llm,
+                prompt_builder=prompt_builder,
+                response_parser_cls=ResponseParser,
                 system_prompt=system_prompt,
-                user_message=user_message,
-                base64_images=base64_images,
+                vibe_system_prompt=vibe_system_prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
-                model=model_override,
+                model_override=llm.model,
+            )
+            
+            ref_images_dict = {}
+            for i, tensor in enumerate(parsed_images_for_vlm):
+                ref_images_dict[f"image_{i}"] = tensor
+                
+            ref_videos_dict = {}
+            for i, path in enumerate(parsed_videos_for_vlm):
+                ref_videos_dict[f"video_{i}"] = path
+                
+            ref_audios_dict = {}
+            for i, path in enumerate(parsed_audios_for_vlm):
+                ref_audios_dict[f"audio_{i}"] = path
+                
+            final_dict, media_keys = orchestrator.analyze_all(
+                ref_images=ref_images_dict if len(ref_images_dict) > 0 else None,
+                ref_videos=ref_videos_dict if len(ref_videos_dict) > 0 else None,
+                ref_audios=ref_audios_dict if len(ref_audios_dict) > 0 else None,
+                presets=PRESETS,
+                overrides=overrides,
+                global_image_mode=global_image_mode,
+                global_video_mode=global_video_mode,
+                output_language=output_language,
+                batch_size=batch_size,
+                provider_label=provider_name,
             )
 
-            if not response.success:
-                log_error(response.error)
-                return (f"[Vision Analyzer Error]: {response.error}",)
+            if not final_dict:
+                return io.NodeOutput("{}", out_images)
 
-            # Dump raw to console for inspection
+            final_dict["_media_keys"] = media_keys
+            final_output = json.dumps(final_dict, indent=4, ensure_ascii=False)
+
+            # Debug
             print(f"\n{'-'*20} RAW ANALYZER OUTPUT {'-'*20}")
-            print(response.content)
+            print(final_output)
             print(f"{'-'*60}\n")
-            
-            # Prepend invisible media signature for Auto mode targeting in Promptor Node
-            sig_str = " ".join(media_tags)
-            final_output = f"[MEDIA_SIGNATURE: {sig_str}]\n{response.content.strip()}"
-            
-            return (final_output,)
+
+            if provider_name == "ollama":
+                log_info("Re-clearing VRAM after VLM execution to free space for H3...")
+                model_management.soft_empty_cache()
+
+            return io.NodeOutput(
+                final_output, 
+                out_images
+            )
 
         except Exception as e:
             log_error(str(e))
-            return (f"[Analyzer Exception]: {str(e)}",)
-
+            return io.NodeOutput(f"[Analyzer Exception]: {str(e)}", [])
 
 NODE_CLASS_MAPPINGS = {
-    "H3_Vision_Analyzer": H3_Vision_Analyzer,
+    "H3_Vision_Analyzer_V2": H3_Vision_Analyzer,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "H3_Vision_Analyzer": "MiniMax H3 Vision Analyzer",
+    "H3_Vision_Analyzer_V2": "MiniMax H3 Vision Analyzer"
 }

@@ -34,7 +34,7 @@ class ClaudeProvider(LLMProvider):
         self,
         system_prompt: str,
         user_message: str,
-        base64_images: list[str] | None = None,
+        base64_images: list[str | dict] | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
         model: str | None = None,
@@ -50,18 +50,32 @@ class ClaudeProvider(LLMProvider):
         }
 
         # Build user content
-        if base64_images:
+        if base64_images and len(base64_images) > 0:
             user_content = []
-            for img_b64 in base64_images:
-                user_content.append({
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": "image/jpeg",
-                        "data": img_b64,
-                    }
-                })
-            user_content.append({"type": "text", "text": user_message})
+            if isinstance(base64_images[0], dict):
+                for item in base64_images:
+                    if "text" in item:
+                        user_content.append({"type": "text", "text": item["text"]})
+                    elif "image" in item:
+                        user_content.append({
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": "image/jpeg",
+                                "data": item["image"],
+                            }
+                        })
+            else:
+                for img_b64 in base64_images:
+                    user_content.append({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/jpeg",
+                            "data": img_b64,
+                        }
+                    })
+                user_content.append({"type": "text", "text": user_message})
         else:
             user_content = user_message
 

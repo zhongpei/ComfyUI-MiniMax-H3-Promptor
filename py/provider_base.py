@@ -59,7 +59,7 @@ class LLMProvider(ABC):
         self,
         system_prompt: str,
         user_message: str,
-        base64_images: list[str] | None = None,
+        base64_images: list[str | dict] | None = None,
         temperature: float = 0.7,
         max_tokens: int = 4096,
         model: str | None = None,
@@ -70,7 +70,8 @@ class LLMProvider(ABC):
         Args:
             system_prompt: System instructions for the LLM.
             user_message: User's message/query.
-            base64_images: List of base64 formatted images for multimodal analysis.
+            base64_images: Flat base64 images or an interleaved list of
+                ``{"text": ...}`` and ``{"image": ...}`` multimodal items.
             temperature: Sampling temperature (0.0 = deterministic).
             max_tokens: Maximum tokens in response.
             model: Override the default model for this request.
